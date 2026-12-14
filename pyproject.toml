@@ -7,7 +7,9 @@ authors = [
     { name = "harshvn404", email = "harshvn.work@gmail.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "python-dotenv>=1.2.4",
+]
 
 [project.scripts]
 gpa = "gpa:main"

@@ -1,6 +1,17 @@
 # gpa
 
-Small Python CLI that prompts for a question and prints it back. Built with `uv`.
+Small Python CLI that asks a question, calls an LLM, and prints the answer. Built with `uv`.
+
+## Setup
+
+Create a `.env` file:
+
+```bash
+GPA_API_KEY=your-api-key
+# optional:
+# GPA_MODEL=gpt-4o-mini
+# GPA_BASE_URL=https://api.openai.com/v1
+```
 
 ## Usage
 
