@@ -5,6 +5,28 @@ import sys
 from dotenv import load_dotenv
 
 from gpa.agent import Agent
+from gpa.provider import DeepSeekProvider, OpenAICompatibleProvider
+from gpa.tools import build_default_tools
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return max(0.1, float(raw))
+    except ValueError:
+        return default
 
 
 def _build_agent() -> Agent:
@@ -20,18 +42,37 @@ def _build_agent() -> Agent:
             file=sys.stderr,
         )
         sys.exit(1)
+
+    deepseek_only = bool(os.environ.get("DEEPSEEK_API_KEY")) and not (
+        os.environ.get("GPA_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    )
     base_url = os.environ.get("GPA_BASE_URL")
     model = os.environ.get("GPA_MODEL")
-    if not base_url:
-        if os.environ.get("DEEPSEEK_API_KEY") and not (
-            os.environ.get("GPA_API_KEY") or os.environ.get("OPENAI_API_KEY")
-        ):
-            base_url = "https://api.deepseek.com"
-        else:
-            base_url = "https://api.openai.com/v1"
-    if not model:
-        model = "deepseek-chat" if "deepseek.com" in base_url else "gpt-4o-mini"
-    return Agent(api_key=api_key, model=model, base_url=base_url)
+    timeout = _env_float("GPA_TIMEOUT", 60.0)
+
+    if deepseek_only and not base_url:
+        provider = DeepSeekProvider(
+            api_key=api_key,
+            model=model or "deepseek-chat",
+            timeout=timeout,
+        )
+    else:
+        base_url = base_url or "https://api.openai.com/v1"
+        provider = OpenAICompatibleProvider(
+            api_key=api_key,
+            model=model or ("deepseek-chat" if "deepseek.com" in base_url else "gpt-4o-mini"),
+            base_url=base_url,
+            timeout=timeout,
+        )
+
+    tools = build_default_tools(root=os.environ.get("GPA_WORKSPACE"))
+    return Agent(
+        provider=provider,
+        tools=tools,
+        max_steps=_env_int("GPA_MAX_STEPS", 6),
+        max_tool_calls_per_turn=_env_int("GPA_MAX_TOOL_CALLS", 5),
+        timeout=timeout,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
