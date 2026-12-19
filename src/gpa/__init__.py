@@ -74,6 +74,7 @@ def _build_agent() -> Agent:
         max_tool_calls_per_turn=max(1, _env_int("GPA_MAX_TOOL_CALLS", 5)),
         timeout=timeout,
         max_final_retries=max(0, _env_int("GPA_MAX_FINAL_RETRIES", 2)),
+        log_dir=os.environ.get("GPA_LOG_DIR", "runs"),
     )
 
 

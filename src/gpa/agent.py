@@ -1,7 +1,9 @@
 import json
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 
-from gpa.models import Decision, RunResult, ToolCall, ToolExecution
+from gpa.models import Decision, RunResult, ToolCall, ToolExecution, WorkflowEvent
 from gpa.provider import LLMProvider, ProviderError
 from gpa.schema import ANSWER_EXAMPLE, validate_answer
 from gpa.tools.base import ToolRegistry
@@ -25,6 +27,7 @@ class Agent:
         max_tool_calls_per_turn: int = 5,
         timeout: float = 60.0,
         max_final_retries: int = 2,
+        log_dir: str | Path | None = None,
     ):
         self.provider = provider
         self.tools = tools
@@ -32,12 +35,14 @@ class Agent:
         self.max_tool_calls_per_turn = max(1, int(max_tool_calls_per_turn))
         self.timeout = float(timeout)
         self.max_final_retries = max(0, int(max_final_retries))
+        self.log_dir = Path(log_dir) if log_dir else None
 
     def run(self, question: str) -> dict:
         start = time.monotonic()
         deadline = start + self.timeout
         messages = self._initial_messages(question)
         tool_executions: list[ToolExecution] = []
+        workflow: list[WorkflowEvent] = []
         final_retries = 0
         steps = 0
 
@@ -50,16 +55,39 @@ class Agent:
                     self.tools.schemas(),
                     timeout=self._remaining(deadline),
                 )
+                workflow.append(
+                    WorkflowEvent(
+                        step=steps,
+                        type="llm_decision",
+                        decision=decision.to_dict(),
+                    )
+                )
 
                 if decision.kind == "tool" and decision.tool_calls:
                     results = self._execute_tool_calls(decision.tool_calls, deadline)
-                    tool_executions.extend([item for item, _ in results])
+                    executions = [item for item, _ in results]
+                    tool_executions.extend(executions)
+                    workflow.append(
+                        WorkflowEvent(
+                            step=steps,
+                            type="tool_results",
+                            tool_executions=executions,
+                        )
+                    )
                     self._append_tool_round(messages, decision, results)
                     continue
 
                 raw = decision.content or ""
                 answer, errors = validate_answer(raw)
                 if errors:
+                    workflow.append(
+                        WorkflowEvent(
+                            step=steps,
+                            type="validation_failed",
+                            validation_errors=errors,
+                            error=self._validation_error(errors),
+                        )
+                    )
                     if final_retries >= self.max_final_retries:
                         return self._result(
                             status="failed",
@@ -68,14 +96,25 @@ class Agent:
                             llm_output=None,
                             steps=steps,
                             tool_executions=tool_executions,
+                            workflow=workflow,
                             error=self._validation_error(errors),
                             start=start,
                         )
                     final_retries += 1
+                    feedback = self._validation_feedback(errors)
+                    workflow.append(
+                        WorkflowEvent(
+                            step=steps,
+                            type="validation_feedback",
+                            validation_errors=errors,
+                            feedback=feedback,
+                        )
+                    )
                     messages.append({"role": "assistant", "content": raw})
-                    messages.append({"role": "user", "content": self._validation_feedback(errors)})
+                    messages.append({"role": "user", "content": feedback})
                     continue
 
+                workflow.append(WorkflowEvent(step=steps, type="final_accepted"))
                 return self._result(
                     status="completed",
                     question=question,
@@ -83,6 +122,7 @@ class Agent:
                     llm_output=answer,
                     steps=steps,
                     tool_executions=tool_executions,
+                    workflow=workflow,
                     error=None,
                     start=start,
                 )
@@ -94,10 +134,12 @@ class Agent:
                 llm_output=None,
                 steps=steps,
                 tool_executions=tool_executions,
+                workflow=workflow,
                 error="agent exceeded step limit",
                 start=start,
             )
         except TimeoutError as exc:
+            workflow.append(WorkflowEvent(step=steps, type="error", error=str(exc) or "agent exceeded time limit"))
             return self._result(
                 status="failed",
                 question=question,
@@ -105,10 +147,12 @@ class Agent:
                 llm_output=None,
                 steps=steps,
                 tool_executions=tool_executions,
+                workflow=workflow,
                 error=str(exc) or "agent exceeded time limit",
                 start=start,
             )
         except ProviderError as exc:
+            workflow.append(WorkflowEvent(step=steps, type="error", error=str(exc)))
             return self._result(
                 status="failed",
                 question=question,
@@ -116,6 +160,7 @@ class Agent:
                 llm_output=None,
                 steps=steps,
                 tool_executions=tool_executions,
+                workflow=workflow,
                 error=str(exc),
                 start=start,
             )
@@ -238,10 +283,11 @@ class Agent:
         llm_output: dict | None,
         steps: int,
         tool_executions: list[ToolExecution],
+        workflow: list[WorkflowEvent],
         error: str | None,
         start: float,
     ) -> dict:
-        return RunResult(
+        result = RunResult(
             status=status,
             question=question,
             answer=answer,
@@ -250,6 +296,20 @@ class Agent:
             steps=steps,
             max_steps=self.max_steps,
             tool_executions=tool_executions,
+            workflow=workflow,
             error=error,
             duration_ms=max(0, int((time.monotonic() - start) * 1000)),
-        ).to_dict()
+        )
+        result.log_path = self._write_log(result)
+        return result.to_dict()
+
+    def _write_log(self, result: RunResult) -> str | None:
+        if not self.log_dir:
+            return None
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        path = self.log_dir / f"run-{stamp}.json"
+        payload = result.to_dict()
+        payload["log_path"] = str(path)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return str(path)

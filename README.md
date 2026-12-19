@@ -16,6 +16,7 @@ GPA_API_KEY=your-api-key
 # GPA_MAX_TOOL_CALLS=5
 # GPA_MAX_FINAL_RETRIES=2
 # GPA_TIMEOUT=60
+# GPA_LOG_DIR=runs
 ```
 
 ## Tools
@@ -41,6 +42,7 @@ File tools are restricted to `GPA_WORKSPACE` or the current working directory. `
 
 - Invalid final JSON/schema gets validation feedback and is retried up to `GPA_MAX_FINAL_RETRIES`.
 - Malformed provider responses and timeouts return a structured failure result.
+- Each run is saved as JSON under `GPA_LOG_DIR` (default `runs/`) including the full workflow (`workflow`) with every LLM decision and tool result.
 
 ## Result format
 
@@ -54,8 +56,10 @@ File tools are restricted to `GPA_WORKSPACE` or the current working directory. `
   "steps": 1,
   "max_steps": 6,
   "tool_executions": [],
+  "workflow": [],
   "error": null,
-  "duration_ms": 123
+  "duration_ms": 123,
+  "log_path": "runs/run-....json"
 }
 ```
 

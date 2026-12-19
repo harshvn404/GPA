@@ -32,3 +32,6 @@ htmlcov/
 .idea/
 .vscode/
 *.swp
+
+# Run logs
+runs/
