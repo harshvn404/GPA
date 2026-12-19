@@ -1,6 +1,6 @@
 # gpa
 
-Small Python CLI that asks a question, calls an LLM with file tools, and prints the answer. Built with `uv`.
+Small Python CLI that asks a question, calls an LLM with file tools, and prints a structured JSON result. Built with `uv`.
 
 ## Setup
 
@@ -14,6 +14,7 @@ GPA_API_KEY=your-api-key
 # GPA_WORKSPACE=/path/to/workspace
 # GPA_MAX_STEPS=6
 # GPA_MAX_TOOL_CALLS=5
+# GPA_MAX_FINAL_RETRIES=2
 # GPA_TIMEOUT=60
 ```
 
@@ -27,6 +28,36 @@ The LLM can call these tools when needed:
 - `echo`: return text, useful for testing the tool loop.
 
 File tools are restricted to `GPA_WORKSPACE` or the current working directory. `.env*` files and common cache/virtualenv directories are blocked.
+
+## Execution behavior
+
+- The agent runs a bounded loop: LLM decision -> tool execution -> tool result -> final answer.
+- Timeouts use a monotonic deadline across the whole run; each provider request uses the remaining budget.
+- The final LLM answer must be JSON matching:
+
+```json
+{"answer":"...","notes":["optional"]}
+```
+
+- Invalid final JSON/schema gets validation feedback and is retried up to `GPA_MAX_FINAL_RETRIES`.
+- Malformed provider responses and timeouts return a structured failure result.
+
+## Result format
+
+```json
+{
+  "status": "completed",
+  "question": "...",
+  "answer": "...",
+  "llm_output": {"answer": "..."},
+  "model": "...",
+  "steps": 1,
+  "max_steps": 6,
+  "tool_executions": [],
+  "error": null,
+  "duration_ms": 123
+}
+```
 
 ## Usage
 

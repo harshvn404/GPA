@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import sys
 
@@ -14,7 +15,7 @@ def _env_int(name: str, default: int) -> int:
     if raw is None:
         return default
     try:
-        return max(1, int(raw))
+        return int(raw)
     except ValueError:
         return default
 
@@ -24,7 +25,7 @@ def _env_float(name: str, default: float) -> float:
     if raw is None:
         return default
     try:
-        return max(0.1, float(raw))
+        return float(raw)
     except ValueError:
         return default
 
@@ -48,7 +49,7 @@ def _build_agent() -> Agent:
     )
     base_url = os.environ.get("GPA_BASE_URL")
     model = os.environ.get("GPA_MODEL")
-    timeout = _env_float("GPA_TIMEOUT", 60.0)
+    timeout = max(0.1, _env_float("GPA_TIMEOUT", 60.0))
 
     if deepseek_only and not base_url:
         provider = DeepSeekProvider(
@@ -69,9 +70,10 @@ def _build_agent() -> Agent:
     return Agent(
         provider=provider,
         tools=tools,
-        max_steps=_env_int("GPA_MAX_STEPS", 6),
-        max_tool_calls_per_turn=_env_int("GPA_MAX_TOOL_CALLS", 5),
+        max_steps=max(1, _env_int("GPA_MAX_STEPS", 6)),
+        max_tool_calls_per_turn=max(1, _env_int("GPA_MAX_TOOL_CALLS", 5)),
         timeout=timeout,
+        max_final_retries=max(0, _env_int("GPA_MAX_FINAL_RETRIES", 2)),
     )
 
 
@@ -89,4 +91,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
 
     agent = _build_agent()
-    print(agent.run(question))
+    result = agent.run(question)
+    print(json.dumps(result, ensure_ascii=False))
+    if result.get("status") != "completed":
+        sys.exit(1)
