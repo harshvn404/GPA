@@ -30,6 +30,7 @@ class ToolTests(unittest.TestCase):
                 "list_directory",
                 "read_file",
                 "search_files",
+                "grep",
                 "write_file",
                 "edit_file",
                 "run_command",
@@ -60,6 +61,107 @@ class ToolTests(unittest.TestCase):
         data = json.loads(raw)
         self.assertTrue(data["results"])
         self.assertEqual(data["results"][0]["path"], "notes/data.md")
+
+    def test_grep_returns_matching_lines(self):
+        (self.root / "notes" / "code.py").write_text(
+            "def alpha():\n    return 1\n\ndef beta():\n    return 2\n",
+            encoding="utf-8",
+        )
+        raw = self.tools.execute("grep", {"pattern": r"def \w+", "path": "notes"})
+        data = json.loads(raw)
+        self.assertFalse(data["truncated"])
+        self.assertEqual(
+            [(item["path"], item["line"], item["text"]) for item in data["matches"]],
+            [
+                ("notes/code.py", 1, "def alpha():"),
+                ("notes/code.py", 4, "def beta():"),
+            ],
+        )
+
+    def test_grep_glob_and_case_insensitive(self):
+        (self.root / "notes" / "code.py").write_text("Needle\n", encoding="utf-8")
+        (self.root / "notes" / "other.txt").write_text("needle\n", encoding="utf-8")
+        raw = self.tools.execute(
+            "grep",
+            {
+                "pattern": "needle",
+                "glob": "*.py",
+                "case_insensitive": True,
+            },
+        )
+        data = json.loads(raw)
+        self.assertEqual([item["path"] for item in data["matches"]], ["notes/code.py"])
+
+    def test_grep_recursive_glob(self):
+        (self.root / "notes" / "code.py").write_text("needle\n", encoding="utf-8")
+        (self.root / "notes" / "nested").mkdir()
+        (self.root / "notes" / "nested" / "deep.py").write_text(
+            "needle\n", encoding="utf-8"
+        )
+        (self.root / "root.py").write_text("needle\n", encoding="utf-8")
+
+        nested = json.loads(
+            self.tools.execute("grep", {"pattern": "needle", "glob": "notes/**/*.py"})
+        )
+        self.assertEqual(
+            [item["path"] for item in nested["matches"]],
+            ["notes/code.py", "notes/nested/deep.py"],
+        )
+
+        direct = json.loads(
+            self.tools.execute("grep", {"pattern": "needle", "glob": "notes/*.py"})
+        )
+        self.assertEqual(
+            [item["path"] for item in direct["matches"]], ["notes/code.py"]
+        )
+
+    def test_grep_does_not_duplicate_symlink_targets(self):
+        (self.root / "alias.txt").symlink_to(self.root / "hello.txt")
+        data = json.loads(self.tools.execute("grep", {"pattern": "hello world"}))
+        self.assertEqual([item["path"] for item in data["matches"]], ["hello.txt"])
+
+    def test_grep_files_with_matches(self):
+        (self.root / "notes" / "code.py").write_text(
+            "needle\nneedle\n", encoding="utf-8"
+        )
+        raw = self.tools.execute(
+            "grep",
+            {"pattern": "needle", "output_mode": "files_with_matches"},
+        )
+        data = json.loads(raw)
+        paths = [item["path"] for item in data["matches"]]
+        self.assertEqual(paths, ["notes/code.py", "notes/data.md"])
+
+    def test_grep_single_file_and_limits(self):
+        (self.root / "many.txt").write_text("hit\nhit\nhit\n", encoding="utf-8")
+        raw = self.tools.execute(
+            "grep",
+            {"pattern": "hit", "path": "many.txt", "max_results": 2},
+        )
+        data = json.loads(raw)
+        self.assertEqual(len(data["matches"]), 2)
+        self.assertTrue(data["truncated"])
+
+        exact = json.loads(
+            self.tools.execute(
+                "grep",
+                {"pattern": "hit", "path": "many.txt", "max_results": 3},
+            )
+        )
+        self.assertEqual(len(exact["matches"]), 3)
+        self.assertFalse(exact["truncated"])
+
+    def test_grep_skips_env_files_and_rejects_invalid_pattern(self):
+        (self.root / ".env.local").write_text("TOKEN=needle", encoding="utf-8")
+        raw = self.tools.execute("grep", {"pattern": "TOKEN"})
+        data = json.loads(raw)
+        self.assertEqual(data["matches"], [])
+        with self.assertRaises(ValueError):
+            self.tools.execute("grep", {"path": ".env.local", "pattern": "TOKEN"})
+        with self.assertRaises(ValueError):
+            self.tools.execute("grep", {"pattern": "("})
+        with self.assertRaises(ValueError):
+            self.tools.execute("grep", {"pattern": "needle", "path": ".."})
 
     def test_missing_required_argument(self):
         with self.assertRaises(ValueError):

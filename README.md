@@ -26,6 +26,10 @@ The LLM can call these tools when needed:
 - `list_directory`: list files and folders in the workspace.
 - `read_file`: read text from a file.
 - `search_files`: search file names and text content.
+- `grep`: search file contents with a regular expression and return matching lines with line numbers.
+- `write_file`: write text to a file.
+- `edit_file`: replace exact text in an existing file.
+- `run_command`: run a shell command inside the workspace.
 - `echo`: return text, useful for testing the tool loop.
 
 File tools are restricted to `GPA_WORKSPACE` or the current working directory. `.env*` files and common cache/virtualenv directories are blocked.

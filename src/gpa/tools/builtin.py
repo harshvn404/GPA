@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,10 @@ MAX_FILE_CHARS = 8000
 MAX_SEARCH_RESULTS = 50
 MAX_SEARCH_FILE_BYTES = 200_000
 SNIPPET_CHARS = 160
+MAX_GREP_RESULTS = 100
+MAX_GREP_LINE_CHARS = 500
+MAX_GREP_PATTERN_CHARS = 1000
+GREP_OUTPUT_MODES = {"content", "files_with_matches"}
 MAX_WRITE_CHARS = 200_000
 MAX_COMMAND_OUTPUT_CHARS = 8000
 DEFAULT_COMMAND_TIMEOUT = 30
@@ -193,6 +198,271 @@ class SearchFilesTool(Tool):
         }
 
 
+class GrepTool(Tool):
+    def __init__(self, workspace: Workspace):
+        self.workspace = workspace
+        super().__init__(
+            name="grep",
+            description=(
+                "Search file contents inside the workspace with a regular expression. "
+                "Returns matching lines with file paths and line numbers."
+            ),
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Regular expression to search for.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "File or directory to search, relative to the workspace.",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "description": "Only search files matching this glob, for example '*.py' or '**/*.ts'.",
+                    },
+                    "case_insensitive": {
+                        "type": "boolean",
+                        "description": "Match without regard to case. Default false.",
+                    },
+                    "output_mode": {
+                        "type": "string",
+                        "description": "Either 'content' for matching lines or 'files_with_matches' for file paths. Default 'content'.",
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "Maximum number of matches to return.",
+                    },
+                },
+                "required": ["pattern"],
+            },
+            fn=self._grep,
+        )
+
+    def _grep(
+        self,
+        pattern: str,
+        path: str = ".",
+        glob: str | None = None,
+        case_insensitive: bool = False,
+        output_mode: str = "content",
+        max_results: int = MAX_GREP_RESULTS,
+    ) -> dict:
+        """Search workspace files for lines that match a regular expression."""
+        # Reject inputs that cannot produce a useful search.
+        if not pattern:
+            raise ValueError("pattern must not be empty")
+        if len(pattern) > MAX_GREP_PATTERN_CHARS:
+            raise ValueError(f"pattern is too long (max {MAX_GREP_PATTERN_CHARS} characters)")
+        if output_mode not in GREP_OUTPUT_MODES:
+            raise ValueError("output_mode must be 'content' or 'files_with_matches'")
+
+        # Compile the pattern once so every line is checked against the same expression.
+        flags = re.IGNORECASE if case_insensitive else 0
+        try:
+            regex = re.compile(pattern, flags)
+        except re.error as exc:
+            raise ValueError(f"invalid pattern: {exc}") from exc
+
+        # resolve() keeps the search inside the workspace and blocks ignored paths.
+        target = self.workspace.resolve(path)
+        if not target.exists():
+            raise ValueError("path does not exist")
+        if not target.is_file() and not target.is_dir():
+            raise ValueError("path is not a file or directory")
+
+        # Keep the requested limit between 1 and MAX_GREP_RESULTS.
+        limit = _bounded_int(max_results, MAX_GREP_RESULTS, MAX_GREP_RESULTS)
+        matches: list[dict] = []
+        # Files already reported when output_mode is "files_with_matches".
+        seen_files: set[str] = set()
+        truncated = False
+
+        for candidate in self._iter_files(target):
+            relative = self._display_path(candidate)
+            # Skip files whose names do not match the optional glob filter.
+            if glob and not self._matches_glob(relative, candidate.name, glob):
+                continue
+            # Binary files are not useful as line-by-line text matches.
+            if self._is_binary(candidate):
+                continue
+            try:
+                with candidate.open("r", encoding="utf-8", errors="replace") as handle:
+                    # Line numbers start at 1, matching what editors show.
+                    for line_number, line in enumerate(handle, start=1):
+                        text = line.rstrip("\r\n")
+                        if regex.search(text) is None:
+                            continue
+
+                        if output_mode == "files_with_matches":
+                            # Report each matching file only once.
+                            if relative in seen_files:
+                                continue
+                            # One more matching file exists beyond the limit.
+                            if len(matches) >= limit:
+                                truncated = True
+                                break
+                            seen_files.add(relative)
+                            matches.append({"path": relative})
+                            continue
+
+                        # One more matching line exists beyond the limit.
+                        if len(matches) >= limit:
+                            truncated = True
+                            break
+                        item = {
+                            "path": relative,
+                            "line": line_number,
+                            "text": text[:MAX_GREP_LINE_CHARS],
+                        }
+                        # Mark lines that were shortened to fit the output limit.
+                        if len(text) > MAX_GREP_LINE_CHARS:
+                            item["line_truncated"] = True
+                        matches.append(item)
+            except OSError:
+                # A file that cannot be opened is skipped rather than failing the search.
+                continue
+            if truncated:
+                break
+
+        return {
+            "pattern": pattern,
+            "path": self.workspace.relative(target),
+            "output_mode": output_mode,
+            "truncated": truncated,
+            "matches": matches,
+        }
+
+    def _iter_files(self, target: Path):
+        """Yield the files under target that grep is allowed to read."""
+        # The caller named one file directly, so a symlink to that file is allowed.
+        if target.is_file():
+            if self._is_searchable_file(target, allow_symlink=True):
+                yield target
+            return
+
+        for dirpath, dirnames, filenames in os.walk(target):
+            dir_relative = self._display_path(Path(dirpath))
+            # Changing dirnames in place tells os.walk which subdirectories to skip.
+            # Ignored directories and symlinked directories are left out.
+            dirnames[:] = sorted(
+                name
+                for name in dirnames
+                if not self.workspace.is_ignored(
+                    Path(name) if dir_relative == "." else Path(dir_relative) / name
+                )
+                and not (Path(dirpath) / name).is_symlink()
+            )
+            # Sort filenames so results come back in a stable order.
+            for filename in sorted(filenames):
+                candidate = Path(dirpath) / filename
+                # Skip symlinked files while walking, so a linked file is not listed twice.
+                if self._is_searchable_file(candidate, allow_symlink=False):
+                    yield candidate
+
+    def _display_path(self, path: Path) -> str:
+        """Return the path relative to the workspace, keeping the name as it appears on disk."""
+        try:
+            # Do not resolve symlinks here, so the displayed path stays the path that was found.
+            relative = path.relative_to(self.workspace.root)
+        except ValueError:
+            return self.workspace.relative(path)
+        return str(relative) if relative.parts else "."
+
+    def _is_searchable_file(self, candidate: Path, allow_symlink: bool) -> bool:
+        """Return True when this file may be searched."""
+        # During a directory walk, symlinked files are skipped.
+        if candidate.is_symlink() and not allow_symlink:
+            return False
+        # Block ignored names such as .env files, using the path as written.
+        if self.workspace.is_ignored(self._display_path(candidate)):
+            return False
+        try:
+            # Follow the symlink to see where the file actually lives.
+            resolved = candidate.resolve()
+        except OSError:
+            return False
+        # Refuse files whose real location is outside the workspace.
+        if resolved != self.workspace.root and self.workspace.root not in resolved.parents:
+            return False
+        try:
+            resolved_relative = resolved.relative_to(self.workspace.root)
+        except ValueError:
+            return False
+        # A symlink can point at an ignored file inside the workspace, such as .env.
+        if self.workspace.is_ignored(resolved_relative):
+            return False
+        return resolved.is_file()
+
+    def _matches_glob(self, relative: str, filename: str, glob: str) -> bool:
+        """Return True when the file matches the glob pattern."""
+        # Accept Windows-style separators and a leading "./".
+        normalized = glob.replace("\\", "/").removeprefix("./")
+        # A glob with a slash is matched against the full relative path.
+        # A glob without a slash is matched against the file name only.
+        subject = relative if "/" in normalized else filename
+        try:
+            expression = re.compile(self._glob_to_regex(normalized))
+        except re.error as exc:
+            raise ValueError(f"invalid glob: {exc}") from exc
+        return expression.fullmatch(subject) is not None
+
+    def _glob_to_regex(self, pattern: str) -> str:
+        """Translate a glob pattern into a regular expression."""
+        parts: list[str] = []
+        index = 0
+        while index < len(pattern):
+            if pattern.startswith("**/", index):
+                # "**/" matches zero or more directories, including none.
+                parts.append("(?:.*/)?")
+                index += 3
+            elif pattern.startswith("**", index):
+                # "**" matches any characters, including directory separators.
+                parts.append(".*")
+                index += 2
+            elif pattern[index] == "*":
+                # "*" matches any characters within one path segment.
+                parts.append("[^/]*")
+                index += 1
+            elif pattern[index] == "?":
+                # "?" matches one character within one path segment.
+                parts.append("[^/]")
+                index += 1
+            elif pattern[index] == "[":
+                # "[...]" matches one character from the listed set.
+                end = pattern.find("]", index + 1)
+                if end == -1:
+                    # An unclosed "[" is treated as a literal character.
+                    parts.append(re.escape("["))
+                    index += 1
+                    continue
+                content = pattern[index + 1 : end]
+                # Glob uses "!" for a negated set; regular expressions use "^".
+                if content.startswith("!"):
+                    content = "^" + content[1:]
+                parts.append("[" + content + "]")
+                index = end + 1
+            else:
+                # Ordinary characters must match themselves exactly.
+                parts.append(re.escape(pattern[index]))
+                index += 1
+        return "".join(parts)
+
+    def _is_binary(self, candidate: Path) -> bool:
+        """Return True when the file looks binary or cannot be read."""
+        try:
+            with candidate.open("rb") as handle:
+                # Only the beginning of the file is checked.
+                chunk = handle.read(8192)
+        except OSError:
+            # Treat an unreadable file as binary so the search skips it.
+            return True
+        # A null byte is a common sign that the file is not text.
+        return b"\x00" in chunk
+
+
 class WriteFileTool(Tool):
     def __init__(self, workspace: Workspace):
         self.workspace = workspace
@@ -343,6 +613,7 @@ def build_default_tools(root: str | os.PathLike[str] | None = None) -> ToolRegis
     registry.register(ListDirectoryTool(workspace))
     registry.register(ReadFileTool(workspace))
     registry.register(SearchFilesTool(workspace))
+    registry.register(GrepTool(workspace))
     registry.register(WriteFileTool(workspace))
     registry.register(EditFileTool(workspace))
     registry.register(RunCommandTool(workspace))

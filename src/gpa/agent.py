@@ -10,7 +10,7 @@ from gpa.tools.base import ToolRegistry
 
 SYSTEM_PROMPT = (
     "You are a helpful coding CLI assistant with workspace tools. "
-    "You can list, read, search, write, and edit files, and run shell commands inside the workspace. "
+    "You can list, read, search, grep, write, and edit files, and run shell commands inside the workspace. "
     "Use tools when needed to inspect or change code, then verify with commands when appropriate. "
     "Wait for tool results before answering. "
     "When you are ready to answer, respond ONLY with a JSON object matching this schema: "
