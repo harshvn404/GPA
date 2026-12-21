@@ -34,13 +34,38 @@ class ListDirectoryTool(Tool):
         self.workspace = workspace
         super().__init__(
             name="list_directory",
-            description="List files and directories inside the workspace.",
+            description=(
+                "When to use: Use this tool to see the files and subdirectories directly inside "
+                "one workspace directory, such as when learning the project layout or finding a path "
+                "before reading a file. It does not list nested directories recursively.\n"
+                "Parameters: Send a JSON object. \"path\" is an optional string directory path relative "
+                "to the workspace, for example \".\" or \"src/gpa\", and defaults to \".\". "
+                f"\"max_entries\" is an optional integer from 1 to {MAX_LIST_ENTRIES}; larger values "
+                f"are reduced to {MAX_LIST_ENTRIES}. Do not send other arguments.\n"
+                "Output: JSON with \"path\", \"entries\", and \"truncated\". Each entry has \"name\", "
+                "\"path\", and \"type\" (\"file\" or \"directory\"). Files also have \"size\" in bytes. "
+                "Ignored paths, including .env files, .git, and virtual environments, are omitted. "
+                f"At most \"max_entries\" entries are returned, and never more than {MAX_LIST_ENTRIES}. "
+                "\"truncated\" is true when the number of returned entries reaches that limit, which means "
+                "entries may have been left out.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If the directory "
+                "does not exist, list its parent directory or \".\" to find the correct path. If the path "
+                "is a file, use read_file. If the path is outside the workspace or not accessible, use a "
+                "path inside the workspace and avoid blocked paths such as .env files. If an argument is "
+                "unexpected or has the wrong type, send only the documented arguments with the documented types."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string", "description": "Directory path, relative to the workspace."},
-                    "max_entries": {"type": "integer", "description": "Maximum number of entries to return."},
+                    "path": {
+                        "type": "string",
+                        "description": "Optional directory path relative to the workspace, for example \".\" or \"src/gpa\". Defaults to \".\".",
+                    },
+                    "max_entries": {
+                        "type": "integer",
+                        "description": f"Optional maximum number of entries to return, from 1 to {MAX_LIST_ENTRIES}. Defaults to {MAX_LIST_ENTRIES}.",
+                    },
                 },
                 "required": [],
             },
@@ -84,13 +109,36 @@ class ReadFileTool(Tool):
         self.workspace = workspace
         super().__init__(
             name="read_file",
-            description="Read text from a file inside the workspace. Returns JSON with the file content.",
+            description=(
+                "When to use: Use this tool to read the text of a known file inside the workspace, "
+                "such as source code, configuration, or documentation.\n"
+                "Parameters: Send a JSON object. \"path\" is a required string file path relative to "
+                "the workspace, for example \"src/gpa/agent.py\". "
+                f"\"max_chars\" is an optional integer from 1 to {MAX_FILE_CHARS}; larger values are "
+                f"reduced to {MAX_FILE_CHARS}. Do not send other arguments.\n"
+                "Output: JSON with \"path\", \"content\", and \"truncated\". \"content\" is the text "
+                f"from the beginning of the file, up to \"max_chars\" characters and never more than {MAX_FILE_CHARS}. "
+                "\"truncated\" is true when the file is longer than that limit. The rest of the file is "
+                "not included. Use grep to find specific lines later in a truncated file.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If \"path\" is "
+                "missing, include the file path. If the file does not exist, use list_directory to find "
+                "the correct path. If the path is a directory, use list_directory, or choose a file inside it. "
+                "If the path is outside the workspace or not accessible, use a file inside the workspace "
+                "and avoid blocked paths such as .env files. If an argument is unexpected or has the wrong "
+                "type, send only the documented arguments with the documented types."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string", "description": "File path, relative to the workspace."},
-                    "max_chars": {"type": "integer", "description": "Maximum number of characters to return."},
+                    "path": {
+                        "type": "string",
+                        "description": "Required file path relative to the workspace, for example \"src/gpa/agent.py\".",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "description": f"Optional maximum number of characters to return from the start of the file, from 1 to {MAX_FILE_CHARS}. Defaults to {MAX_FILE_CHARS}.",
+                    },
                 },
                 "required": ["path"],
             },
@@ -117,14 +165,46 @@ class SearchFilesTool(Tool):
         self.workspace = workspace
         super().__init__(
             name="search_files",
-            description="Search file names and text content inside the workspace.",
+            description=(
+                "When to use: Use this tool to find files by a plain-text word or phrase in the file "
+                "name or in the file content. Matching ignores case. Use grep when you need a regular "
+                "expression or the line numbers of matching lines.\n"
+                "Parameters: Send a JSON object. \"query\" is a required nonempty string of plain text, "
+                "for example \"needle\". It is matched literally, not as a regular expression. "
+                "\"path\" is an optional string directory path relative to the workspace and defaults to \".\". "
+                f"\"max_results\" is an optional integer from 1 to {MAX_SEARCH_RESULTS}; larger values are "
+                f"reduced to {MAX_SEARCH_RESULTS}. Do not send other arguments.\n"
+                "Output: JSON with \"query\", \"path\", \"results\", and \"truncated\". Each result has "
+                "\"path\" and \"match\", where \"match\" is \"name\" or \"content\". Content matches also "
+                f"include a \"snippet\" of surrounding text. Files larger than {MAX_SEARCH_FILE_BYTES} bytes "
+                "are skipped for content matching. Ignored paths, including .env files, are omitted. "
+                f"At most \"max_results\" results are returned, and never more than {MAX_SEARCH_RESULTS}. "
+                "\"truncated\" is true when the number of returned results reaches that limit, which means "
+                "results may have been left out. To see more specific results, search inside a narrower "
+                "directory or use a more specific query.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If \"query\" is "
+                "missing or empty, provide nonempty search text. If the directory does not exist, use "
+                "list_directory to find the correct path. If the path is a file, search its parent directory "
+                "or use read_file or grep on that file. If the path is outside the workspace or not accessible, "
+                "use a directory inside the workspace and avoid blocked paths such as .env files. If an argument "
+                "is unexpected or has the wrong type, send only the documented arguments with the documented types."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "query": {"type": "string", "description": "Text to search for."},
-                    "path": {"type": "string", "description": "Directory to search, relative to the workspace."},
-                    "max_results": {"type": "integer", "description": "Maximum number of results to return."},
+                    "query": {
+                        "type": "string",
+                        "description": "Required nonempty plain text to find in file names and file contents, matched without regard to case. Example: \"needle\".",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional directory path relative to the workspace, for example \"src\". Defaults to \".\".",
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": f"Optional maximum number of results to return, from 1 to {MAX_SEARCH_RESULTS}. Defaults to {MAX_SEARCH_RESULTS}.",
+                    },
                 },
                 "required": ["query"],
             },
@@ -204,8 +284,37 @@ class GrepTool(Tool):
         super().__init__(
             name="grep",
             description=(
-                "Search file contents inside the workspace with a regular expression. "
-                "Returns matching lines with file paths and line numbers."
+                "When to use: Use this tool to search file contents with a regular expression and get "
+                "matching lines with their file paths and line numbers. Use it to find definitions, "
+                "calls, or other text patterns. Use search_files for a plain-text search that also "
+                "checks file names.\n"
+                "Parameters: Send a JSON object. \"pattern\" is a required nonempty regular expression "
+                f"string of at most {MAX_GREP_PATTERN_CHARS} characters, for example \"def \\w+\". "
+                "\"path\" is an optional string file or directory path relative to the workspace and "
+                "defaults to \".\". \"glob\" is an optional string that limits the search to matching "
+                "file names, for example \"*.py\" or \"**/*.ts\". \"case_insensitive\" is an optional "
+                "boolean and defaults to false. \"output_mode\" is an optional string: \"content\" returns "
+                "matching lines, and \"files_with_matches\" returns each matching file path once; it defaults "
+                f"to \"content\". \"max_results\" is an optional integer from 1 to {MAX_GREP_RESULTS}; larger "
+                f"values are reduced to {MAX_GREP_RESULTS}. Do not send other arguments.\n"
+                "Output: JSON with \"pattern\", \"path\", \"output_mode\", \"truncated\", and \"matches\". "
+                "In \"content\" mode, each match has \"path\", \"line\", and \"text\". A line longer than "
+                f"{MAX_GREP_LINE_CHARS} characters is cut to {MAX_GREP_LINE_CHARS} characters and has "
+                "\"line_truncated\": true. Use read_file on that file to see the line if the file is short "
+                "enough to be returned in full. In \"files_with_matches\" mode, each match has only \"path\". "
+                f"At most \"max_results\" matches are returned, and never more than {MAX_GREP_RESULTS}. "
+                "\"truncated\" is true when more matches exist beyond that limit. To see matches that were "
+                "left out, narrow \"path\" or \"glob\", or use a more specific pattern. Binary files and "
+                "ignored paths, including .env files, are skipped.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If \"pattern\" is "
+                "missing or empty, provide a regular expression. If the pattern is invalid, fix the regular "
+                "expression syntax, for example by closing brackets and escaping special characters that "
+                "should be matched literally. If \"output_mode\" is invalid, use \"content\" or "
+                "\"files_with_matches\". If the glob is invalid, correct the glob pattern. If the path does "
+                "not exist, use list_directory to find the correct path. If the path is outside the workspace "
+                "or not accessible, use a path inside the workspace and avoid blocked paths such as .env files. "
+                "If an argument is unexpected or has the wrong type, send only the documented arguments with "
+                "the documented types."
             ),
             parameters={
                 "type": "object",
@@ -213,27 +322,27 @@ class GrepTool(Tool):
                 "properties": {
                     "pattern": {
                         "type": "string",
-                        "description": "Regular expression to search for.",
+                        "description": f"Required nonempty regular expression, at most {MAX_GREP_PATTERN_CHARS} characters. Example: \"def \\w+\".",
                     },
                     "path": {
                         "type": "string",
-                        "description": "File or directory to search, relative to the workspace.",
+                        "description": "Optional file or directory path relative to the workspace. Defaults to \".\".",
                     },
                     "glob": {
                         "type": "string",
-                        "description": "Only search files matching this glob, for example '*.py' or '**/*.ts'.",
+                        "description": "Optional glob that limits which files are searched. A glob without \"/\" matches the file name, for example \"*.py\". A glob with \"/\" matches the relative path, for example \"src/**/*.py\".",
                     },
                     "case_insensitive": {
                         "type": "boolean",
-                        "description": "Match without regard to case. Default false.",
+                        "description": "Optional boolean. Set to true to match without regard to case. Defaults to false.",
                     },
                     "output_mode": {
                         "type": "string",
-                        "description": "Either 'content' for matching lines or 'files_with_matches' for file paths. Default 'content'.",
+                        "description": "Optional string. Use \"content\" for matching lines or \"files_with_matches\" for file paths. Defaults to \"content\".",
                     },
                     "max_results": {
                         "type": "integer",
-                        "description": "Maximum number of matches to return.",
+                        "description": f"Optional maximum number of matches to return, from 1 to {MAX_GREP_RESULTS}. Defaults to {MAX_GREP_RESULTS}.",
                     },
                 },
                 "required": ["pattern"],
@@ -468,13 +577,37 @@ class WriteFileTool(Tool):
         self.workspace = workspace
         super().__init__(
             name="write_file",
-            description="Write text to a file inside the workspace. Creates parent directories when needed.",
+            description=(
+                "When to use: Use this tool to create a file or replace the entire contents of an "
+                "existing file inside the workspace. It creates parent directories when needed. "
+                "Use edit_file when you only need to change part of an existing file.\n"
+                "Parameters: Send a JSON object. \"path\" is a required string file path relative to "
+                "the workspace, for example \"notes/new.txt\". \"content\" is a required string containing "
+                f"the full text to write, with at most {MAX_WRITE_CHARS} characters. An existing file is "
+                "overwritten completely. Do not send other arguments.\n"
+                "Output: JSON with \"path\" and \"bytes_written\", the number of bytes written in UTF-8. "
+                "The output is not truncated. Content longer than the limit is rejected and the file is "
+                "left unchanged.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If \"path\" or "
+                "\"content\" is missing, include both. If the content is too large, shorten it to at most "
+                f"{MAX_WRITE_CHARS} characters. If the path is an existing directory, choose a file path. "
+                "If the path is outside the workspace or not accessible, use a file path inside the workspace "
+                "and avoid blocked paths such as .env files. If an argument is unexpected or has the wrong "
+                "type, send only the documented arguments with the documented types. Read the file afterward "
+                "if you need to confirm what was written."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string", "description": "File path, relative to the workspace."},
-                    "content": {"type": "string", "description": "Full file content to write."},
+                    "path": {
+                        "type": "string",
+                        "description": "Required file path relative to the workspace, for example \"notes/new.txt\". An existing file at this path is overwritten.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": f"Required full text to write to the file, at most {MAX_WRITE_CHARS} characters.",
+                    },
                 },
                 "required": ["path", "content"],
             },
@@ -500,15 +633,49 @@ class EditFileTool(Tool):
         self.workspace = workspace
         super().__init__(
             name="edit_file",
-            description="Replace exact text in an existing workspace file.",
+            description=(
+                "When to use: Use this tool to replace an exact piece of text in an existing workspace "
+                "file, such as changing one function or one line. Use write_file to create a file or "
+                "replace all of its contents.\n"
+                "Parameters: Send a JSON object. \"path\" is a required string file path relative to the "
+                "workspace. \"old_text\" is a required nonempty string that must match the file exactly, "
+                "including spaces and line breaks. \"new_text\" is a required string to put in its place; "
+                "use an empty string to delete the matched text. \"replace_all\" is an optional boolean "
+                "and defaults to false. When false, \"old_text\" must occur exactly once. Set it to true "
+                "to replace every occurrence. Do not send other arguments.\n"
+                "Output: JSON with \"path\" and \"replacements\", the number of replacements made. "
+                f"The output is not truncated. If the updated file would exceed {MAX_WRITE_CHARS} characters, "
+                "the edit is rejected and the file is left unchanged.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If the file does "
+                "not exist, use list_directory to find the correct path, or use write_file to create it. "
+                "If \"old_text\" is empty, provide the exact text to replace. If \"old_text\" is not found, "
+                "read the file and copy the text exactly, including whitespace. If \"old_text\" matches "
+                "multiple locations, include more surrounding text so it matches once, or set \"replace_all\" "
+                f"to true. If the updated content is too large, keep the result within {MAX_WRITE_CHARS} "
+                "characters. If the path is outside the workspace or not accessible, use a file inside the "
+                "workspace and avoid blocked paths such as .env files. If an argument is missing, unexpected, "
+                "or has the wrong type, send only the documented arguments with the documented types."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "path": {"type": "string", "description": "File path, relative to the workspace."},
-                    "old_text": {"type": "string", "description": "Exact text to replace."},
-                    "new_text": {"type": "string", "description": "Replacement text."},
-                    "replace_all": {"type": "boolean", "description": "Replace all matches. Default false."},
+                    "path": {
+                        "type": "string",
+                        "description": "Required path of an existing file, relative to the workspace.",
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "description": "Required nonempty text to replace. It must match the file exactly, including whitespace and line breaks.",
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "description": "Required replacement text. Use an empty string to remove old_text.",
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Optional boolean. Set to true to replace every occurrence of old_text. Defaults to false, which requires exactly one occurrence.",
+                    },
                 },
                 "required": ["path", "old_text", "new_text"],
             },
@@ -542,13 +709,41 @@ class RunCommandTool(Tool):
         self.workspace = workspace
         super().__init__(
             name="run_command",
-            description="Run a shell command inside the workspace. Use for tests, builds, and coding tasks.",
+            description=(
+                "When to use: Use this tool to run a shell command inside the workspace, for example "
+                "to run tests, build the project, or check the result of a code change.\n"
+                "Parameters: Send a JSON object. \"command\" is a required nonempty string containing "
+                "the shell command, for example \"uv run python -m unittest discover -s tests\". "
+                "The command runs from the workspace root. "
+                f"\"timeout_seconds\" is an optional integer number of seconds, from 1 to {MAX_COMMAND_TIMEOUT}, "
+                f"and defaults to {DEFAULT_COMMAND_TIMEOUT}. Values above {MAX_COMMAND_TIMEOUT} are reduced "
+                f"to {MAX_COMMAND_TIMEOUT}. Do not send other arguments.\n"
+                "Output: JSON with \"command\", \"exit_code\", \"timed_out\", \"truncated\", and \"output\". "
+                "\"output\" contains standard output followed by standard error. It includes at most "
+                f"{MAX_COMMAND_OUTPUT_CHARS} characters from the beginning of that output. \"truncated\" is "
+                "true when more output was produced and left out. If output is truncated, rerun a command "
+                "that filters or limits its output when you need a specific part. \"exit_code\" is 0 when "
+                "the command succeeds. A nonzero exit code means the command failed. If the command exceeds "
+                "the timeout, \"timed_out\" is true and \"exit_code\" is null.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If \"command\" is "
+                "missing or empty, provide a shell command. If \"exit_code\" is nonzero, read \"output\" "
+                "to see why the command failed, then correct the command or the code and run it again. "
+                "If \"timed_out\" is true, increase \"timeout_seconds\" up to "
+                f"{MAX_COMMAND_TIMEOUT}, or run a command that finishes sooner. If an argument is unexpected "
+                "or has the wrong type, send only the documented arguments with the documented types."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
                 "properties": {
-                    "command": {"type": "string", "description": "Shell command to run."},
-                    "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (max 120)."},
+                    "command": {
+                        "type": "string",
+                        "description": "Required nonempty shell command, run from the workspace root. Example: \"uv run python -m unittest discover -s tests\".",
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": f"Optional timeout in seconds, from 1 to {MAX_COMMAND_TIMEOUT}. Defaults to {DEFAULT_COMMAND_TIMEOUT}.",
+                    },
                 },
                 "required": ["command"],
             },
@@ -593,11 +788,26 @@ class EchoTool(Tool):
     def __init__(self):
         super().__init__(
             name="echo",
-            description="Return the supplied text. Useful for checking the tool loop.",
+            description=(
+                "When to use: Use this tool to return the supplied text unchanged, for example to "
+                "check that the tool loop is working. It does not read or change files.\n"
+                "Parameters: Send a JSON object. \"text\" is a required string containing the text to "
+                "return, for example \"hello\". Do not send other arguments.\n"
+                "Output: The same text that was supplied in \"text\". The output is returned in full "
+                "and is not truncated.\n"
+                "If the call fails: Read the error and retry with corrected arguments. If \"text\" is "
+                "missing, include it. If \"text\" has the wrong type, send it as a string. If an argument "
+                "is unexpected, send only \"text\"."
+            ),
             parameters={
                 "type": "object",
                 "additionalProperties": False,
-                "properties": {"text": {"type": "string", "description": "Text to return."}},
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "Required string to return unchanged. Example: \"hello\".",
+                    }
+                },
                 "required": ["text"],
             },
             fn=self._echo,

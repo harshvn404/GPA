@@ -38,6 +38,21 @@ class ToolTests(unittest.TestCase):
             },
         )
 
+    def test_tool_definitions_cover_usage_parameters_output_and_failures(self):
+        for schema in self.tools.schemas():
+            function = schema["function"]
+            description = function["description"]
+            for heading in (
+                "When to use:",
+                "Parameters:",
+                "Output:",
+                "If the call fails:",
+            ):
+                self.assertIn(heading, description, function["name"])
+            self.assertIn("truncated", description, function["name"])
+            for name, parameter in function["parameters"]["properties"].items():
+                self.assertTrue(parameter.get("description"), f"{function['name']}.{name}")
+
     def test_list_directory(self):
         raw = self.tools.execute("list_directory", {"path": "."})
         data = json.loads(raw)
