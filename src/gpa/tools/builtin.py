@@ -1,4 +1,5 @@
 import os
+import subprocess
 from pathlib import Path
 
 from gpa.tools.base import Tool, ToolRegistry
@@ -9,6 +10,10 @@ MAX_FILE_CHARS = 8000
 MAX_SEARCH_RESULTS = 50
 MAX_SEARCH_FILE_BYTES = 200_000
 SNIPPET_CHARS = 160
+MAX_WRITE_CHARS = 200_000
+MAX_COMMAND_OUTPUT_CHARS = 8000
+DEFAULT_COMMAND_TIMEOUT = 30
+MAX_COMMAND_TIMEOUT = 120
 
 
 def _bounded_int(value: object, default: int, maximum: int) -> int:
@@ -188,6 +193,132 @@ class SearchFilesTool(Tool):
         }
 
 
+class WriteFileTool(Tool):
+    def __init__(self, workspace: Workspace):
+        self.workspace = workspace
+        super().__init__(
+            name="write_file",
+            description="Write text to a file inside the workspace. Creates parent directories when needed.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "path": {"type": "string", "description": "File path, relative to the workspace."},
+                    "content": {"type": "string", "description": "Full file content to write."},
+                },
+                "required": ["path", "content"],
+            },
+            fn=self._write_file,
+        )
+
+    def _write_file(self, path: str, content: str) -> dict:
+        if len(content) > MAX_WRITE_CHARS:
+            raise ValueError(f"content is too large (max {MAX_WRITE_CHARS} characters)")
+        file_path = self.workspace.resolve(path)
+        if file_path.exists() and not file_path.is_file():
+            raise ValueError("path is not a file")
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(content, encoding="utf-8")
+        return {
+            "path": self.workspace.relative(file_path),
+            "bytes_written": len(content.encode("utf-8")),
+        }
+
+
+class EditFileTool(Tool):
+    def __init__(self, workspace: Workspace):
+        self.workspace = workspace
+        super().__init__(
+            name="edit_file",
+            description="Replace exact text in an existing workspace file.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "path": {"type": "string", "description": "File path, relative to the workspace."},
+                    "old_text": {"type": "string", "description": "Exact text to replace."},
+                    "new_text": {"type": "string", "description": "Replacement text."},
+                    "replace_all": {"type": "boolean", "description": "Replace all matches. Default false."},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+            fn=self._edit_file,
+        )
+
+    def _edit_file(self, path: str, old_text: str, new_text: str, replace_all: bool = False) -> dict:
+        file_path = self.workspace.resolve(path)
+        if not file_path.exists() or not file_path.is_file():
+            raise ValueError("file does not exist")
+        if old_text == "":
+            raise ValueError("old_text must not be empty")
+        text = file_path.read_text(encoding="utf-8", errors="replace")
+        count = text.count(old_text)
+        if count == 0:
+            raise ValueError("old_text not found")
+        if not replace_all and count != 1:
+            raise ValueError("old_text matches multiple locations; set replace_all or provide more context")
+        updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
+        if len(updated) > MAX_WRITE_CHARS:
+            raise ValueError(f"updated content is too large (max {MAX_WRITE_CHARS} characters)")
+        file_path.write_text(updated, encoding="utf-8")
+        return {
+            "path": self.workspace.relative(file_path),
+            "replacements": count if replace_all else 1,
+        }
+
+
+class RunCommandTool(Tool):
+    def __init__(self, workspace: Workspace):
+        self.workspace = workspace
+        super().__init__(
+            name="run_command",
+            description="Run a shell command inside the workspace. Use for tests, builds, and coding tasks.",
+            parameters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "command": {"type": "string", "description": "Shell command to run."},
+                    "timeout_seconds": {"type": "integer", "description": "Timeout in seconds (max 120)."},
+                },
+                "required": ["command"],
+            },
+            fn=self._run_command,
+        )
+
+    def _run_command(self, command: str, timeout_seconds: int = DEFAULT_COMMAND_TIMEOUT) -> dict:
+        command = command.strip()
+        if not command:
+            raise ValueError("command must not be empty")
+        timeout = max(1, min(int(timeout_seconds), MAX_COMMAND_TIMEOUT))
+        try:
+            completed = subprocess.run(
+                command,
+                cwd=self.workspace.root,
+                shell=True,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                env=os.environ.copy(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            output = (exc.stdout or "") + (exc.stderr or "")
+            return {
+                "command": command,
+                "exit_code": None,
+                "timed_out": True,
+                "truncated": len(output) > MAX_COMMAND_OUTPUT_CHARS,
+                "output": output[:MAX_COMMAND_OUTPUT_CHARS],
+            }
+        output = (completed.stdout or "") + (completed.stderr or "")
+        return {
+            "command": command,
+            "exit_code": completed.returncode,
+            "timed_out": False,
+            "truncated": len(output) > MAX_COMMAND_OUTPUT_CHARS,
+            "output": output[:MAX_COMMAND_OUTPUT_CHARS],
+        }
+
+
 class EchoTool(Tool):
     def __init__(self):
         super().__init__(
@@ -212,5 +343,8 @@ def build_default_tools(root: str | os.PathLike[str] | None = None) -> ToolRegis
     registry.register(ListDirectoryTool(workspace))
     registry.register(ReadFileTool(workspace))
     registry.register(SearchFilesTool(workspace))
+    registry.register(WriteFileTool(workspace))
+    registry.register(EditFileTool(workspace))
+    registry.register(RunCommandTool(workspace))
     registry.register(EchoTool())
     return registry

@@ -56,7 +56,9 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["answer"], "done")
         self.assertEqual(result["llm_output"], {"answer": "done"})
         self.assertTrue(provider.tool_schemas)
-        tool_messages = [message for message in provider.history[1] if message["role"] == "tool"]
+        tool_messages = [
+            message for message in provider.history[1] if message["role"] == "tool"
+        ]
         self.assertEqual(tool_messages[0]["content"], "hello")
         self.assertEqual(len(result["tool_executions"]), 1)
         self.assertTrue(result["tool_executions"][0]["ok"])
@@ -73,7 +75,9 @@ class AgentTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["answer"], "fixed")
-        feedback = [m for m in provider.history[-1] if m["role"] == "user"][-1]["content"]
+        feedback = [m for m in provider.history[-1] if m["role"] == "user"][-1][
+            "content"
+        ]
         self.assertIn("JSON schema validation", feedback)
 
     def test_invalid_final_exhausts_retries(self):
@@ -105,7 +109,9 @@ class AgentTests(unittest.TestCase):
         result = agent.run("use missing tool")
 
         self.assertEqual(result["status"], "completed")
-        tool_messages = [message for message in provider.history[1] if message["role"] == "tool"]
+        tool_messages = [
+            message for message in provider.history[1] if message["role"] == "tool"
+        ]
         self.assertIn("unknown tool", tool_messages[0]["content"])
 
     def test_step_limit_returns_failed_result(self):
