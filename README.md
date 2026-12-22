@@ -2,9 +2,21 @@
 
 Small Python CLI that asks a question, calls an LLM with file tools, and prints a structured JSON result. Built with `uv`.
 
+## Install (use from any directory)
+
+```bash
+# from this repo (editable/local tool install)
+uv tool install -e /path/to/minicodex
+
+# or run without installing
+uv run --project /path/to/minicodex gpa -q "..."
+```
+
+Config is read from process env, then `.env` in the current directory, then `~/.gpa/.env`.
+
 ## Setup
 
-Create a `.env` file:
+Create `~/.gpa/.env` (global) or a `.env` in your working directory:
 
 ```bash
 GPA_API_KEY=your-api-key
@@ -36,7 +48,7 @@ The LLM can call these tools when needed:
 - `run_command`: run a shell command inside the workspace.
 - `echo`: return text, useful for testing the tool loop.
 
-File tools are restricted to `GPA_WORKSPACE` or the current working directory. `.env*` files and common cache/virtualenv directories are blocked.
+File tools are restricted to the selected workspace (`--workspace`, `GPA_WORKSPACE`, or the current directory). `.env*` files and common cache/virtualenv directories are blocked.
 
 ## Execution behavior
 
@@ -75,12 +87,17 @@ File tools are restricted to `GPA_WORKSPACE` or the current working directory. `
 ## Usage
 
 ```bash
-# interactive prompt
-uv run gpa
+# run in current directory
+gpa -q "List the files and explain this project"
 
-# pass a question directly
-uv run gpa -q "List the files in this project and explain what it does"
+# run against another directory
+gpa -w /path/to/project -q "find bugs in this repo"
+
+# interactive prompt
+gpa
 ```
+
+Logs are written to `~/.gpa/runs` by default (`GPA_LOG_DIR` to override).
 
 ## Tests
 

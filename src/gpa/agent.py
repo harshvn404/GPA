@@ -57,7 +57,7 @@ class Agent:
         self.safety_margin = max(0, int(safety_margin))
         self.keep_recent_groups = max(1, int(keep_recent_groups))
 
-    def run(self, question: str) -> dict:
+    def run(self, question: str, on_answer_text=None) -> dict:
         start = time.monotonic()
         deadline = start + self.timeout
         messages = self._initial_messages(question)
@@ -79,10 +79,12 @@ class Agent:
                 steps += 1
                 messages = self._fit_context(messages, question, deadline, workflow, steps, context_stats)
                 log.info("step %s: calling model", steps)
+                stream = on_answer_text if final_retries == 0 else None
                 decision = self.provider.chat(
                     messages,
                     self.tools.schemas(),
                     timeout=self._remaining(deadline),
+                    on_text=stream,
                 )
                 workflow.append(
                     WorkflowEvent(

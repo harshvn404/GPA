@@ -3,11 +3,13 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
 from gpa.agent import Agent
 from gpa.provider import DeepSeekProvider, OpenAICompatibleProvider
+from gpa.render import AnswerStreamPrinter
 from gpa.tools import build_default_tools
 
 
@@ -37,8 +39,16 @@ def _setup_logging() -> None:
     logging.basicConfig(level=level, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
 
 
-def _build_agent() -> Agent:
+def _load_env() -> None:
+    # precedence: process env > cwd .env > ~/.gpa/.env
     load_dotenv()
+    global_env = Path.home() / ".gpa" / ".env"
+    if global_env.exists():
+        load_dotenv(global_env, override=False)
+
+
+def _build_agent(workspace: str | None = None) -> Agent:
+    _load_env()
     _setup_logging()
     api_key = (
         os.environ.get("GPA_API_KEY")
@@ -74,7 +84,9 @@ def _build_agent() -> Agent:
             timeout=timeout,
         )
 
-    tools = build_default_tools(root=os.environ.get("GPA_WORKSPACE"))
+    root = workspace or os.environ.get("GPA_WORKSPACE") or os.getcwd()
+    log_dir = os.environ.get("GPA_LOG_DIR", str(Path.home() / ".gpa" / "runs"))
+    tools = build_default_tools(root=root)
     return Agent(
         provider=provider,
         tools=tools,
@@ -82,7 +94,7 @@ def _build_agent() -> Agent:
         max_tool_calls_per_turn=max(1, _env_int("GPA_MAX_TOOL_CALLS", 5)),
         timeout=timeout,
         max_final_retries=max(0, _env_int("GPA_MAX_FINAL_RETRIES", 2)),
-        log_dir=os.environ.get("GPA_LOG_DIR", "runs"),
+        log_dir=log_dir or None,
         context_limit=max(1024, _env_int("GPA_MODEL_CONTEXT_LIMIT", 128000)),
         response_reserve=max(0, _env_int("GPA_RESPONSE_RESERVE", 2048)),
         safety_margin=max(0, _env_int("GPA_CONTEXT_SAFETY_MARGIN", 256)),
@@ -93,6 +105,11 @@ def _build_agent() -> Agent:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="gpa", description="Ask a question and get an LLM answer.")
     parser.add_argument("-q", "--question", help="Question to ask. If omitted, you will be prompted.")
+    parser.add_argument(
+        "-w",
+        "--workspace",
+        help="Workspace directory to operate on (default: current directory or GPA_WORKSPACE).",
+    )
     args = parser.parse_args(argv)
 
     question = args.question
@@ -103,8 +120,20 @@ def main(argv: list[str] | None = None) -> None:
             print()
             sys.exit(1)
 
-    agent = _build_agent()
-    result = agent.run(question)
-    print(json.dumps(result, ensure_ascii=False))
+    agent = _build_agent(workspace=args.workspace)
+    printer = AnswerStreamPrinter()
+    result = agent.run(question, on_answer_text=printer.feed)
+    printer.finish()
+
+    answer = result.get("answer")
+    # If streaming didn't print (e.g. provider fallback), print answer plainly.
+    if not printer.started and isinstance(answer, str) and answer.strip():
+        print(answer)
+    elif printer.started:
+        print()  # final newline after streamed answer
+
     if result.get("status") != "completed":
+        err = result.get("error") or "run failed"
+        print(f"\nError: {err}", file=sys.stderr)
+        print(f"Log: {result.get('log_path')}", file=sys.stderr)
         sys.exit(1)

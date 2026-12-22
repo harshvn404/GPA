@@ -25,6 +25,7 @@ class LLMProvider(ABC):
         messages: list[dict],
         tools: list[dict] | None = None,
         timeout: float | None = None,
+        on_text=None,
     ) -> Decision:
         pass
 
@@ -51,10 +52,14 @@ class OpenAICompatibleProvider(LLMProvider):
         messages: list[dict],
         tools: list[dict] | None = None,
         timeout: float | None = None,
+        on_text=None,
     ) -> Decision:
         request_timeout = self._request_timeout(timeout)
         body = self._request_body(messages, tools)
-        message = self._post(body, request_timeout)
+        if on_text:
+            message = self._post_stream(body, request_timeout, on_text)
+        else:
+            message = self._post(body, request_timeout)
         return self._to_decision(message)
 
     def _request_timeout(self, timeout: float | None) -> float:
@@ -103,6 +108,73 @@ class OpenAICompatibleProvider(LLMProvider):
         except json.JSONDecodeError as exc:
             raise MalformedResponseError(f"provider returned invalid JSON: {exc.msg}") from exc
         return self._extract_message(payload)
+
+    def _post_stream(self, body: dict, timeout: float, on_text) -> dict:
+        body = dict(body)
+        body["stream"] = True
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(body).encode(),
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        content_parts: list[str] = []
+        tool_calls: dict[int, dict] = {}
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = event.get("choices") or []
+                    if not choices or not isinstance(choices[0], dict):
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        content_parts.append(text)
+                        on_text(text)
+                    for item in delta.get("tool_calls") or []:
+                        if not isinstance(item, dict):
+                            continue
+                        idx = item.get("index", 0)
+                        entry = tool_calls.setdefault(idx, {"id": item.get("id") or f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}})
+                        if item.get("id"):
+                            entry["id"] = item["id"]
+                        fn = item.get("function") or {}
+                        if fn.get("name"):
+                            entry["function"]["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            entry["function"]["arguments"] += fn["arguments"]
+        except socket.timeout as exc:
+            raise TimeoutError("provider request timed out") from exc
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            suffix = f": {detail[:300]}" if detail else ""
+            raise ProviderError(f"provider HTTP {exc.code}{suffix}") from exc
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), TimeoutError):
+                raise TimeoutError("provider request timed out") from exc
+            raise ProviderError(f"provider connection error: {exc.reason}") from exc
+
+        message: dict = {"role": "assistant", "content": "".join(content_parts) or None}
+        if tool_calls:
+            message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
+            return message
+        if not (message.get("content") or "").strip():
+            # fallback to non-stream if stream gave no usable content
+            body.pop("stream", None)
+            return self._post(body, timeout)
+        return message
 
     def _extract_message(self, payload: object) -> dict:
         if not isinstance(payload, dict):

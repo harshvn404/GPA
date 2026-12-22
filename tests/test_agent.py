@@ -18,13 +18,15 @@ class FakeProvider(LLMProvider):
         self.tool_schemas = None
         self.timeouts = []
 
-    def chat(self, messages, tools=None, timeout=None):
+    def chat(self, messages, tools=None, timeout=None, on_text=None):
         self.history.append(copy.deepcopy(messages))
         self.tool_schemas = tools
         self.timeouts.append(timeout)
         item = self.decisions.pop(0)
         if isinstance(item, Exception):
             raise item
+        if on_text and item.content:
+            on_text(item.content)
         return item
 
 
@@ -141,13 +143,16 @@ class SummaryAwareFakeProvider(LLMProvider):
         self.history = []
         self.summary = summary
 
-    def chat(self, messages, tools=None, timeout=None):
+    def chat(self, messages, tools=None, timeout=None, on_text=None):
         self.history.append(copy.deepcopy(messages))
         if tools is None and any("Earlier conversation to summarize:" in (m.get("content") or "") for m in messages):
-            return Decision(kind="final", content=self.summary)
-        item = self.decisions.pop(0)
+            item = Decision(kind="final", content=self.summary)
+        else:
+            item = self.decisions.pop(0)
         if isinstance(item, Exception):
             raise item
+        if on_text and item.content:
+            on_text(item.content)
         return item
 
 
