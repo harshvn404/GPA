@@ -76,6 +76,7 @@ class WorkflowEvent:
     validation_errors: list[str] = field(default_factory=list)
     feedback: str | None = None
     error: str | None = None
+    meta: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,6 +87,7 @@ class WorkflowEvent:
             "validation_errors": list(self.validation_errors),
             "feedback": self.feedback,
             "error": self.error,
+            "meta": self.meta,
         }
 
 
@@ -103,6 +105,7 @@ class RunResult:
     error: str | None = None
     duration_ms: int = 0
     log_path: str | None = None
+    context: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,4 +121,5 @@ class RunResult:
             "error": self.error,
             "duration_ms": self.duration_ms,
             "log_path": self.log_path,
+            "context": self.context,
         }

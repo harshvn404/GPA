@@ -17,6 +17,10 @@ GPA_API_KEY=your-api-key
 # GPA_MAX_FINAL_RETRIES=2
 # GPA_TIMEOUT=60
 # GPA_LOG_DIR=runs
+# GPA_MODEL_CONTEXT_LIMIT=128000
+# GPA_RESPONSE_RESERVE=2048
+# GPA_CONTEXT_SAFETY_MARGIN=256
+# GPA_CONTEXT_KEEP_RECENT=4
 ```
 
 ## Tools
@@ -38,6 +42,7 @@ File tools are restricted to `GPA_WORKSPACE` or the current working directory. `
 
 - The agent runs a bounded loop: LLM decision -> tool execution -> tool result -> final answer.
 - Timeouts use a monotonic deadline across the whole run; each provider request uses the remaining budget.
+- Context is token-budgeted with `tiktoken`. If prompt tokens exceed `GPA_MODEL_CONTEXT_LIMIT - GPA_RESPONSE_RESERVE - GPA_CONTEXT_SAFETY_MARGIN`, the agent compacts old conversation by asking the LLM for a JSON summary, keeps system+original question (head) and recent messages (tail), and records `context_compacted` events.
 - The final LLM answer must be JSON matching:
 
 ```json
@@ -46,7 +51,7 @@ File tools are restricted to `GPA_WORKSPACE` or the current working directory. `
 
 - Invalid final JSON/schema gets validation feedback and is retried up to `GPA_MAX_FINAL_RETRIES`.
 - Malformed provider responses and timeouts return a structured failure result.
-- Each run is saved as JSON under `GPA_LOG_DIR` (default `runs/`) including the full workflow (`workflow`) with every LLM decision and tool result.
+- Each run is saved as JSON under `GPA_LOG_DIR` (default `runs/`) including the full workflow (`workflow`) with every LLM decision, tool result, and compaction event.
 
 ## Result format
 

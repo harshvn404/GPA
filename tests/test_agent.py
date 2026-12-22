@@ -131,5 +131,58 @@ class AgentTests(unittest.TestCase):
         self.assertIn("timed out", result["error"])
 
 
+
+class SummaryAwareFakeProvider(LLMProvider):
+    name = "fake"
+    model = "fake-model"
+
+    def __init__(self, decisions, summary='{"summary":"Earlier work summarized."}'):
+        self.decisions = list(decisions)
+        self.history = []
+        self.summary = summary
+
+    def chat(self, messages, tools=None, timeout=None):
+        self.history.append(copy.deepcopy(messages))
+        if tools is None and any("Earlier conversation to summarize:" in (m.get("content") or "") for m in messages):
+            return Decision(kind="final", content=self.summary)
+        item = self.decisions.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class ContextCompactionTests(unittest.TestCase):
+    def test_compacts_old_messages_with_llm_summary(self):
+        long_text = "x" * 200
+        decisions = [
+            Decision(kind="tool", tool_calls=[ToolCall("c1", "echo", {"text": long_text}, '{"text":"..."}')]),
+            Decision(kind="tool", tool_calls=[ToolCall("c2", "echo", {"text": long_text}, '{"text":"..."}')]),
+            Decision(kind="final", content='{"answer":"done"}'),
+        ]
+        provider = SummaryAwareFakeProvider(decisions, summary='{"summary":"Did echo calls."}')
+        tools = ToolRegistry()
+        tools.register(EchoTool())
+        agent = Agent(
+            provider,
+            tools,
+            max_steps=4,
+            context_limit=450,  # forces compaction; leaves room for summary
+            response_reserve=0,
+            safety_margin=0,
+            keep_recent_groups=0,
+        )
+        result = agent.run("repeat values")
+
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["answer"], "done")
+        self.assertGreater(result["context"]["compactions"], 0)
+        self.assertTrue(any(e["type"] == "context_compacted" for e in result["workflow"]))
+        saw_summary = any(
+            any("Summary of earlier conversation" in (m.get("content") or "") for m in call)
+            for call in provider.history
+        )
+        self.assertTrue(saw_summary)
+
+
 if __name__ == "__main__":
     unittest.main()

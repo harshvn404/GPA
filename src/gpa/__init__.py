@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 import sys
 
@@ -30,8 +31,15 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _setup_logging() -> None:
+    level_name = os.environ.get("GPA_LOG_LEVEL", "INFO").upper()
+    level = getattr(logging, level_name, logging.INFO)
+    logging.basicConfig(level=level, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
+
+
 def _build_agent() -> Agent:
     load_dotenv()
+    _setup_logging()
     api_key = (
         os.environ.get("GPA_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
@@ -75,6 +83,10 @@ def _build_agent() -> Agent:
         timeout=timeout,
         max_final_retries=max(0, _env_int("GPA_MAX_FINAL_RETRIES", 2)),
         log_dir=os.environ.get("GPA_LOG_DIR", "runs"),
+        context_limit=max(1024, _env_int("GPA_MODEL_CONTEXT_LIMIT", 128000)),
+        response_reserve=max(0, _env_int("GPA_RESPONSE_RESERVE", 2048)),
+        safety_margin=max(0, _env_int("GPA_CONTEXT_SAFETY_MARGIN", 256)),
+        keep_recent_groups=max(1, _env_int("GPA_CONTEXT_KEEP_RECENT", 4)),
     )
 
 

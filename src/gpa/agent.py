@@ -1,8 +1,17 @@
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from gpa.context import (
+    build_summary_prompt,
+    count_request_tokens,
+    parse_summary,
+    prompt_budget,
+    split_for_compaction,
+    summary_message,
+)
 from gpa.models import Decision, RunResult, ToolCall, ToolExecution, WorkflowEvent
 from gpa.provider import LLMProvider, ProviderError
 from gpa.schema import ANSWER_EXAMPLE, validate_answer
@@ -18,6 +27,8 @@ SYSTEM_PROMPT = (
     + ". Do not use markdown."
 )
 
+log = logging.getLogger(__name__)
+
 
 class Agent:
     def __init__(
@@ -29,6 +40,10 @@ class Agent:
         timeout: float = 60.0,
         max_final_retries: int = 2,
         log_dir: str | Path | None = None,
+        context_limit: int = 128000,
+        response_reserve: int = 2048,
+        safety_margin: int = 256,
+        keep_recent_groups: int = 4,
     ):
         self.provider = provider
         self.tools = tools
@@ -37,6 +52,10 @@ class Agent:
         self.timeout = float(timeout)
         self.max_final_retries = max(0, int(max_final_retries))
         self.log_dir = Path(log_dir) if log_dir else None
+        self.context_limit = max(256, int(context_limit))
+        self.response_reserve = max(0, int(response_reserve))
+        self.safety_margin = max(0, int(safety_margin))
+        self.keep_recent_groups = max(1, int(keep_recent_groups))
 
     def run(self, question: str) -> dict:
         start = time.monotonic()
@@ -44,6 +63,13 @@ class Agent:
         messages = self._initial_messages(question)
         tool_executions: list[ToolExecution] = []
         workflow: list[WorkflowEvent] = []
+        context_stats = {
+            "context_limit": self.context_limit,
+            "response_reserve": self.response_reserve,
+            "safety_margin": self.safety_margin,
+            "budget": prompt_budget(self.context_limit, self.response_reserve, self.safety_margin),
+            "compactions": 0,
+        }
         final_retries = 0
         steps = 0
 
@@ -51,6 +77,8 @@ class Agent:
             for _ in range(self.max_steps):
                 self._check_deadline(deadline)
                 steps += 1
+                messages = self._fit_context(messages, question, deadline, workflow, steps, context_stats)
+                log.info("step %s: calling model", steps)
                 decision = self.provider.chat(
                     messages,
                     self.tools.schemas(),
@@ -65,6 +93,8 @@ class Agent:
                 )
 
                 if decision.kind == "tool" and decision.tool_calls:
+                    names = [call.name for call in decision.tool_calls]
+                    log.info("step %s: model requested tools %s", steps, names)
                     results = self._execute_tool_calls(decision.tool_calls, deadline)
                     executions = [item for item, _ in results]
                     tool_executions.extend(executions)
@@ -75,12 +105,15 @@ class Agent:
                             tool_executions=executions,
                         )
                     )
+                    for item in executions:
+                        log.info("step %s: tool %s ok=%s duration_ms=%s", steps, item.name, item.ok, item.duration_ms)
                     self._append_tool_round(messages, decision, results)
                     continue
 
                 raw = decision.content or ""
                 answer, errors = validate_answer(raw)
                 if errors:
+                    log.info("step %s: final answer invalid (%s errors)", steps, len(errors))
                     workflow.append(
                         WorkflowEvent(
                             step=steps,
@@ -100,6 +133,7 @@ class Agent:
                             workflow=workflow,
                             error=self._validation_error(errors),
                             start=start,
+                            context=context_stats,
                         )
                     final_retries += 1
                     feedback = self._validation_feedback(errors)
@@ -115,6 +149,7 @@ class Agent:
                     messages.append({"role": "user", "content": feedback})
                     continue
 
+                log.info("step %s: final answer accepted", steps)
                 workflow.append(WorkflowEvent(step=steps, type="final_accepted"))
                 return self._result(
                     status="completed",
@@ -126,8 +161,10 @@ class Agent:
                     workflow=workflow,
                     error=None,
                     start=start,
+                    context=context_stats,
                 )
 
+            log.info("run failed: step limit reached")
             return self._result(
                 status="failed",
                 question=question,
@@ -138,6 +175,7 @@ class Agent:
                 workflow=workflow,
                 error="agent exceeded step limit",
                 start=start,
+                context=context_stats,
             )
         except TimeoutError as exc:
             workflow.append(WorkflowEvent(step=steps, type="error", error=str(exc) or "agent exceeded time limit"))
@@ -151,6 +189,7 @@ class Agent:
                 workflow=workflow,
                 error=str(exc) or "agent exceeded time limit",
                 start=start,
+                context=context_stats,
             )
         except ProviderError as exc:
             workflow.append(WorkflowEvent(step=steps, type="error", error=str(exc)))
@@ -164,6 +203,7 @@ class Agent:
                 workflow=workflow,
                 error=str(exc),
                 start=start,
+                context=context_stats,
             )
 
     def _initial_messages(self, question: str) -> list[dict]:
@@ -180,6 +220,103 @@ class Agent:
 
     def _check_deadline(self, deadline: float) -> None:
         self._remaining(deadline)
+
+    def _fit_context(
+        self,
+        messages: list[dict],
+        question: str,
+        deadline: float,
+        workflow: list[WorkflowEvent],
+        step: int,
+        context_stats: dict,
+    ) -> list[dict]:
+        model = getattr(self.provider, "model", "") or "deepseek-chat"
+        tools = self.tools.schemas()
+        budget = prompt_budget(self.context_limit, self.response_reserve, self.safety_margin)
+        keep_recent = self.keep_recent_groups
+        tokens_before = count_request_tokens(messages, tools, model)
+        context_stats["tokens_before_step"] = tokens_before
+
+        if tokens_before <= budget:
+            return messages
+
+        for _ in range(6):
+            self._check_deadline(deadline)
+            head, middle, tail = split_for_compaction(messages, keep_recent)
+
+            # Prefer LLM summary for old middle messages.
+            if middle:
+                summary_prompt = build_summary_prompt(question, middle)
+                decision = self.provider.chat(
+                    summary_prompt,
+                    tools=None,
+                    timeout=self._remaining(deadline),
+                )
+                summary = parse_summary(decision.content)
+                messages = head + [summary_message(summary)] + tail
+                tokens_after = count_request_tokens(messages, tools, model)
+                context_stats["compactions"] += 1
+                context_stats["last_compaction"] = {
+                    "tokens_before": tokens_before,
+                    "tokens_after": tokens_after,
+                    "budget": budget,
+                    "kept_recent_groups": keep_recent,
+                    "compacted_messages": len(middle),
+                    "mode": "llm_summary",
+                }
+                workflow.append(WorkflowEvent(step=step, type="context_compacted", meta=context_stats["last_compaction"]))
+                log.info(
+                    "context compacted (%s): %s -> %s tokens (budget %s)",
+                    context_stats["last_compaction"].get("mode"),
+                    tokens_before,
+                    tokens_after,
+                    budget,
+                )
+                tokens_before = tokens_after
+                if tokens_after <= budget:
+                    context_stats["tokens_before_step"] = tokens_after
+                    return messages
+                if keep_recent > 0:
+                    keep_recent -= 1
+                continue
+
+            # No middle left: drop oldest tail group (keeps valid tool-call pairs).
+            if len(tail) > 1:
+                dropped = tail[:1]
+                tail = tail[1:]
+                messages = head + tail
+                tokens_after = count_request_tokens(messages, tools, model)
+                context_stats["compactions"] += 1
+                context_stats["last_compaction"] = {
+                    "tokens_before": tokens_before,
+                    "tokens_after": tokens_after,
+                    "budget": budget,
+                    "kept_recent_groups": max(0, keep_recent - 1),
+                    "dropped_messages": len(dropped),
+                    "mode": "drop_oldest_tail",
+                }
+                workflow.append(WorkflowEvent(step=step, type="context_compacted", meta=context_stats["last_compaction"]))
+                log.info(
+                    "context compacted (%s): %s -> %s tokens (budget %s)",
+                    context_stats["last_compaction"].get("mode"),
+                    tokens_before,
+                    tokens_after,
+                    budget,
+                )
+                tokens_before = tokens_after
+                if keep_recent > 0:
+                    keep_recent -= 1
+                if tokens_after <= budget:
+                    context_stats["tokens_before_step"] = tokens_after
+                    return messages
+                continue
+
+            raise ProviderError("context exceeds token budget and cannot be compacted")
+
+        if count_request_tokens(messages, tools, model) <= budget:
+            context_stats["tokens_before_step"] = count_request_tokens(messages, tools, model)
+            return messages
+        raise ProviderError("context exceeds token budget after compaction retries")
 
     def _execute_tool_calls(
         self,
@@ -214,9 +351,11 @@ class Agent:
         ok: bool,
         output: str,
         error: str | None,
-        started: float,
+        started: float = 0.0,
+        duration_ms: int | None = None,
     ) -> ToolExecution:
-        duration_ms = int((time.monotonic() - started) * 1000) if started else 0
+        if duration_ms is None:
+            duration_ms = int((time.monotonic() - started) * 1000) if started else 0
         return ToolExecution(
             tool_call_id=call.id,
             name=call.name,
@@ -224,7 +363,7 @@ class Agent:
             ok=ok,
             output=output,
             error=error,
-            duration_ms=max(0, duration_ms),
+            duration_ms=max(0, int(duration_ms)),
         )
 
     def _append_tool_round(
@@ -287,6 +426,7 @@ class Agent:
         workflow: list[WorkflowEvent],
         error: str | None,
         start: float,
+        context: dict | None = None,
     ) -> dict:
         result = RunResult(
             status=status,
@@ -300,6 +440,7 @@ class Agent:
             workflow=workflow,
             error=error,
             duration_ms=max(0, int((time.monotonic() - start) * 1000)),
+            context=context,
         )
         result.log_path = self._write_log(result)
         return result.to_dict()
